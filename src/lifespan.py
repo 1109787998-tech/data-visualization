@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from urllib.parse import urlsplit
 import httpx
 from fastapi import FastAPI
 from sqlalchemy import update, inspect, text
@@ -22,8 +23,17 @@ async def lifespan(app: FastAPI):
     with session_factory() as session:
         session.execute(update(Alert).where(Alert.analysis_status == "pending").values(analysis_status="interrupted"))
         session.commit()
-    async with httpx.AsyncClient() as client:
-        collector = Collector(client, session_factory, settings)
+    # 本机业务 API 直接连接，避免系统代理把 127.0.0.1 的请求转发出去。
+    # 外部业务 API 和大模型 API 仍按系统代理设置访问。
+    host = urlsplit(settings.business_api_url).hostname
+    use_proxy = host not in {"127.0.0.1", "localhost", "::1"}
+    # 未配置模型密钥时不读取代理，避免无效 AI 代理阻断整个看板启动。
+    ai_enabled = bool(settings.llm_api_key.get_secret_value())
+    async with (
+        httpx.AsyncClient(trust_env=use_proxy) as business_client,
+        httpx.AsyncClient(trust_env=ai_enabled) as ai_client,
+    ):
+        collector = Collector(business_client, session_factory, settings, ai_client=ai_client)
         app.state.collector = collector
         app.state.session_factory = session_factory
         await collector.collect_once()  # 首次采集完成后再提供网页和查询接口。

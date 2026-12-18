@@ -48,18 +48,24 @@ def test_collector_and_ai(tmp_path):
     settings, engine, factory = db(tmp_path)
     settings = settings.model_copy(update={'llm_api_key': __import__('pydantic').SecretStr('test-key')})
     calls = []
-    def handler(request):
+    def business_handler(request):
         if request.url.path == '/metrics':
             return httpx.Response(200, json=snapshot('a', True).model_dump(mode='json'))
         if request.url.path == '/daily-metrics':
             return httpx.Response(200, json=[])
+        return httpx.Response(404)
+    def ai_handler(request):
+        assert request.url.path.endswith("/chat/completions")
         calls.append(request)
         assert request.headers['authorization'] == 'Bearer test-key'
         assert 'gmv' in request.content.decode()
         return httpx.Response(200, json={'choices':[{'message':{'content':'模拟模型响应：核查广告转化。'}}]})
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            collector = Collector(client, factory, settings)
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(business_handler)) as client,
+            httpx.AsyncClient(transport=httpx.MockTransport(ai_handler)) as ai_client,
+        ):
+            collector = Collector(client, factory, settings, ai_client=ai_client)
             await collector.collect_once()
             await asyncio.gather(*list(collector.tasks))
             await collector.collect_once()
@@ -71,7 +77,7 @@ def test_collector_and_ai(tmp_path):
             disabled = AIService(client, Settings(llm_api_key=''))
             assert await disabled.analyze('roas', 3, metrics) == ('not_configured', None)
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(503))) as client:
-            collector = Collector(client, factory, settings)
+            collector = Collector(client, factory, settings, ai_client=client)
             await collector.collect_once()
             assert collector.status == 'offline'
             assert (await collector.ai.analyze('roas', 3, metrics))[0] == 'failed'
@@ -118,3 +124,48 @@ def test_seed_and_daily_repository(tmp_path):
         repo.save(rows)
         assert len(repo.history()) == 90
     engine.dispose()
+
+
+def test_local_api_with_proxy(tmp_path, monkeypatch):
+    """开启无效系统代理时，首次采集和场景切换仍能连接本机业务 API。"""
+    import socket
+    import threading
+    import time
+    import uvicorn
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+        monkeypatch.setenv(name.lower(), "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("no_proxy", "")
+
+    # 使用动态端口，避免与正在运行的演示服务冲突。
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(mock_app, log_level="warning"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert server.started
+            app.state.settings = Settings(
+                database_url=f"sqlite:///{tmp_path / 'proxy.db'}",
+                business_api_url=f"http://127.0.0.1:{port}",
+                llm_api_key="",
+            )
+            with TestClient(app) as client:
+                data = client.get("/api/dashboard").json()
+                assert data["source_status"] == "online"
+                assert data["latest"] is not None
+                assert len(data["daily"]) == 90
+                assert client.put("/api/demo/scenario/abnormal").json() == {"scenario": "abnormal"}
+                assert client.put("/api/demo/scenario/normal").json() == {"scenario": "normal"}
+                assert client.put("/api/demo/scenario/auto").status_code == 200
+        finally:
+            if hasattr(app.state, "settings"):
+                del app.state.settings
+            server.should_exit = True
+            thread.join(timeout=10)
