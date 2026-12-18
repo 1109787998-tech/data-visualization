@@ -19,7 +19,7 @@ class AIService:
                 self.settings.llm_base_url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": f"Bearer {key}"},
                 json={"model": self.settings.llm_model, "messages": [
-                    {"role": "system", "content": "你是电商经营分析助手。使用中文，按异常事实、待核实的可能原因、处理建议三段输出，150字以内。ROAS是成交额/广告消耗，并非利润。原因只能作为假设，禁止编造数据或确认未经核实的因果。"},
+                    {"role": "system", "content": "你是电商经营分析助手。使用中文，按异常事实、待核实的可能原因、处理建议三段输出，150字以内。ROAS是广告归因成交额/广告消耗，并非利润。原因只能作为假设，禁止编造数据或确认未经核实的因果。"},
                     {"role": "user", "content": prompt}], "temperature": 0.2},
                 timeout=25,
             )

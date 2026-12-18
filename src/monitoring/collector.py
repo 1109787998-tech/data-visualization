@@ -6,6 +6,7 @@ from src.core.config import Settings
 from src.monitoring.repository import MonitoringRepository
 from src.monitoring.schemas import BusinessSnapshot
 from src.monitoring.service import MonitoringService
+from src.monitoring.daily import DailyMetrics, DailyRepository
 
 
 class Collector:
@@ -26,6 +27,10 @@ class Collector:
             service = MonitoringService(MonitoringRepository(session), self.settings)
             return service.ingest(data)
 
+    def save_daily(self, rows: list[DailyMetrics]):
+        with self.session_factory() as session:
+            DailyRepository(session).save(rows)
+
     def save_analysis(self, alert_id, status, text):
         with self.session_factory() as session:
             MonitoringRepository(session).update_analysis(alert_id, status, text)
@@ -44,6 +49,10 @@ class Collector:
             response = await self.client.get(self.settings.business_api_url.rstrip("/") + "/metrics", timeout=8)
             response.raise_for_status()
             data = BusinessSnapshot.model_validate(response.json())
+            daily_response = await self.client.get(self.settings.business_api_url.rstrip("/") + "/daily-metrics", timeout=8)
+            daily_response.raise_for_status()
+            daily = [DailyMetrics.model_validate(row) for row in daily_response.json()]
+            await asyncio.to_thread(self.save_daily, daily)
             metrics, alerts = await asyncio.to_thread(self.ingest, data)
             self.status, self.error = "online", None
             self.last_success = datetime.now(timezone.utc)
@@ -60,8 +69,8 @@ class Collector:
 
     async def run(self):
         while True:
-            await self.collect_once()
             await asyncio.sleep(self.settings.poll_interval)
+            await self.collect_once()
 
     async def close(self):
         for task in list(self.tasks):

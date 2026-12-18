@@ -21,6 +21,13 @@ flowchart LR
     F --> G[实时经营工作台]
 ```
 
+### V2 经营数据展示
+
+- `data/business.db`：已提交的30天 × 3平台虚构经营数据（90条），金额为元，含成交额、归因成交额、广告费、访客、订单和退款。首次启动复制到 `data/business-runtime.db`，对齐运行日期；跨天重新初始化演示副本。每个模拟窗口更新当日数据。
+- `data/monitor.db`：监管侧默认数据库，由程序自动创建，接收 HTTP API 的每日数据（`daily_snapshots`）和窗口数据（`snapshots`），并保存预警及 AI 分析（`alerts`）。已有 `.env` 可继续使用原数据库路径，自动补齐新列；旧窗口缺少归因数据，不再参与实时趋势。运行文件不提交 Git。
+- 看板包含今日累计经营指标、30日成交额趋势、三平台数据表及实时窗口预警。每日累计指标和实时窗口独立展示；模拟异常可在下一轮采集触发，累计指标不会瞬间大幅变化。历史日期是模拟日期，昨日对比为昨日全天。
+- 更新已有本地仓库：停止程序，在项目终端执行 `git pull --ff-only`，然后 `uv sync`、`uv run python run.py`。保留原 `.env`；首次安装可复制 `.env.example`。
+
 ## 02 工程组织与开发路线
 
 采用模块化 Router / Service / Repository 分层，沿用 What2Eat 的对象组装思路。以下阶段按当前源码的依赖关系安排，是推荐开发与阅读顺序；独立模块可以并行实现，并非历史提交记录。
@@ -54,7 +61,7 @@ flowchart TD
 | --- | --- | --- |
 | 1 | `src/core/config.py` | 定义 `Settings`（继承 Pydantic Settings 的 `BaseSettings`），读取数据库 URL、业务 API 地址、阈值和模型配置。 |
 | 2 | `src/core/db.py` | 定义 `Base`；`create_database(database_url)` 调用 SQLAlchemy 的 `create_engine()` 和 `sessionmaker()`，返回 Engine 与 Session 工厂。 |
-| 3 | `src/monitoring/schemas.py` | 定义 `BusinessSnapshot`、`MetricResponse`、`AlertResponse`、`DashboardResponse`，约束业务输入与 API 输出。 |
+| 3 | `src/monitoring/daily.py` → `src/monitoring/schemas.py` | 定义每日数据类型 `DailyMetrics`，以及 `BusinessSnapshot`、`MetricResponse`、`AlertResponse`、`DashboardResponse`，约束业务输入与 API 输出。 |
 
 ```mermaid
 flowchart LR
@@ -73,7 +80,7 @@ flowchart LR
 | 顺序 | 编写文件 | 工程实现与形成的能力 |
 | --- | --- | --- |
 | 1 | `src/monitoring/models.py` | 继承 `Base`，定义 `Snapshot`（经营快照）和 `Alert`（异常事件）ORM 类。 |
-| 2 | `src/monitoring/repository.py` | 定义 `MonitoringRepository`，构造时接收 `Session`，封装 `save_snapshot()`、`active_alert()`、`create_alert()`、`update_analysis()`、`history()` 和 `alerts()`。 |
+| 2 | `src/monitoring/repository.py`、`src/monitoring/daily.py` | 定义每日数据模型与 `DailyRepository`；定义 `MonitoringRepository`，构造时接收 `Session`，封装 `save_snapshot()`、`active_alert()`、`create_alert()`、`update_analysis()`、`history()` 和 `alerts()`。 |
 
 ```mermaid
 flowchart TD
@@ -108,18 +115,18 @@ flowchart TD
 | 业务指标 | 计算规则 | 演示阈值 |
 | --- | --- | --- |
 | GMV / 广告费用 | 直接读取当前统计窗口 | 展示 |
-| ROAS（广告投产比） | GMV / 广告费用 | 低于 3.0 |
+| ROAS（广告投产比） | 广告归因成交额 / 广告费用 | 低于 3.0 |
 | 成交转化率 | 订单数 / 访客数 | 低于 3% |
 
 **阶段成果：** 输入一个 `BusinessSnapshot`，得到指标结果和新异常列表；持续异常只创建一次，有效指标恢复时关闭预警，分母为零时保持原预警状态。快照与预警在同一事务中保存。
 
 ### 第四阶段：外部接口接入
 
-**前置能力：** 已定义业务输入与指标结果类型。以下两个模块彼此独立，可以分别开发。
+**前置能力：** 已定义业务输入与指标结果类型。以下外部接入模块彼此独立，可以分别开发。
 
 | 顺序 | 编写文件 | 工程实现与形成的能力 |
 | --- | --- | --- |
-| 1 | `src/mock/main.py` | 创建独立 FastAPI 应用，注册 `GET /metrics` 返回 `BusinessSnapshot`，注册 `PUT /scenario/{mode}` 切换正常、异常与自动模式。 |
+| 1 | `src/mock/seed.py` → `src/mock/main.py` | 生成并复制 SQLite 种子数据；创建独立 FastAPI 应用，`GET /metrics` 生成窗口并更新今日累计数据，`GET /daily-metrics` 查询30日数据，`PUT /scenario/{mode}` 切换场景。 |
 | 2 | `src/ai/service.py` | 定义 `AIService(client, settings)`，接收 HTTPX `AsyncClient` 和配置。`analyze(code, threshold, data)` 组装提示词及指标 JSON，通过 HTTP POST 请求模型。 |
 
 ```mermaid
@@ -138,7 +145,7 @@ flowchart LR
 
 | 顺序 | 编写文件 | 工程实现与形成的能力 |
 | --- | --- | --- |
-| 1 | `src/monitoring/collector.py` | 定义 `Collector`，传入 `AsyncClient`、Session 工厂、`Settings`，内部创建 `AIService`；通过 `run()` 循环调用 `collect_once()`，组装仓储与业务服务，发现新异常后启动模型任务。 |
+| 1 | `src/monitoring/collector.py` | 定义 `Collector`，传入 `AsyncClient`、Session 工厂、`Settings`，内部创建 `AIService`；通过 `run()` 循环调用 `collect_once()`，先获取每日和实时窗口数据，组装仓储与业务服务，发现新异常后启动模型任务。 |
 | 2 | `src/lifespan.py` | 定义 FastAPI 生命周期管理函数，创建 Settings、Engine、Session 工厂、数据表与 HTTP 客户端，实例化 Collector，将共享对象交给 `app.state`，启动后台任务并在关闭时释放资源。 |
 
 **运行时对象组装与调用顺序：**
@@ -199,8 +206,11 @@ src/
 ├── core/
 │   ├── config.py       # 配置对象
 │   └── db.py           # Engine、Session 工厂与 ORM 基类
-├── mock/main.py        # 独立模拟业务 API
+├── mock/
+│   ├── seed.py         # 生成种子数据库并初始化运行副本
+│   └── main.py         # 独立模拟业务 API
 ├── monitoring/
+│   ├── daily.py        # 每日数据 Schema、ORM 与 Repository
 │   ├── models.py       # ORM 模型
 │   ├── schemas.py      # 数据输入与输出模型
 │   ├── repository.py   # 数据库操作
@@ -211,6 +221,7 @@ src/
 ├── static/index.html   # 经营工作台
 ├── lifespan.py         # 生命周期管理
 └── main.py             # 监管应用入口
+data/business.db        # 随仓库提交的虚构种子数据库
 run.py                  # 一键启动两个服务
 pyproject.toml          # 项目依赖
 .env.example            # 配置模板
@@ -244,7 +255,7 @@ LLM_API_KEY=你的实际密钥
 
 支持兼容 Chat Completions 的模型供应商，地址及模型名称按供应商调整。密钥只保存在后端 `.env`，不得提交 GitHub。无密钥时看板与预警仍可运行。
 
-默认 SQLite 自动建表。如需 PostgreSQL，先启动数据库，执行 `uv sync --extra postgres`，配置 `DATABASE_URL=postgresql+psycopg://用户:密码@localhost:5432/monitor`。
+默认 SQLite 自动建表，无需额外安装数据库。如需 PostgreSQL，先启动数据库，执行 `uv sync --extra postgres`，配置 `DATABASE_URL=postgresql+psycopg://用户:密码@localhost:5432/monitor`。
 
 **演示流程：**
 
@@ -259,9 +270,9 @@ LLM_API_KEY=你的实际密钥
 uv run pytest -q
 ```
 
-此前基础测试 3/3 通过，双服务 HTTP 联调通过。覆盖采集、指标计算、异常触发、去重、恢复、模型 HTTP 协议模拟及监管 API。真实模型供应商调用仍需有效密钥与网络；尚未进行浏览器视觉验收。
+基础测试与历史数据测试通过，双服务 HTTP 联调通过。覆盖采集、指标计算、异常触发、去重、恢复、模型 HTTP 协议模拟及监管 API。真实模型供应商调用仍需有效密钥与网络；尚未进行浏览器视觉验收。
 
 - 采集默认每 5 秒执行一次，看板每 2 秒刷新，属于周期采集的近实时演示。正式平台的数据时效、接口权限和频率需单独确认。
-- ROAS 使用演示窗口 GMV 除以广告费用，假设成交额归因于当前广告费用；正式业务需明确归因口径。该指标不代表利润。阈值为演示配置，需由企业确认。
+- ROAS 使用广告归因成交额除以广告费用；正式业务需明确归因口径。该指标不代表利润。阈值为演示配置，需由企业确认。
 - 模型分析提供待核实的原因与建议，人工负责确认及处理。
 - 当前仅支持单实例本地演示，暂不包含认证、权限、多租户、任务管理、外部通知等功能。正式落地需获得数据授权并制定安全措施。

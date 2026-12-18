@@ -10,6 +10,7 @@ class Snapshot(Base):
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     gmv: Mapped[float] = mapped_column(Float)
     ad_spend: Mapped[float] = mapped_column(Float)
+    ad_gmv: Mapped[float | None] = mapped_column(Float, nullable=True)
     visitors: Mapped[int]
     orders: Mapped[int]
     roas: Mapped[float | None] = mapped_column(Float, nullable=True)

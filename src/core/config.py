@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """集中管理配置；密钥通过环境变量传入。"""
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-    database_url: str = "sqlite:///./monitor.db"
+    database_url: str = "sqlite:///./data/monitor.db"
     business_api_url: str = "http://127.0.0.1:8001"
     poll_interval: float = Field(default=5, ge=1)
     roas_target: float = Field(default=3.0, gt=0)

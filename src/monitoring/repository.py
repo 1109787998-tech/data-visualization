@@ -32,7 +32,7 @@ class MonitoringRepository:
         self.session.commit()
 
     def history(self, limit: int = 60) -> list[MetricResponse]:
-        rows = self.session.scalars(select(Snapshot).order_by(Snapshot.observed_at.desc()).limit(limit)).all()
+        rows = self.session.scalars(select(Snapshot).where(Snapshot.ad_gmv.is_not(None)).order_by(Snapshot.observed_at.desc()).limit(limit)).all()
         return [MetricResponse.model_validate(row, from_attributes=True) for row in reversed(rows)]
 
     def alerts(self, limit: int = 30) -> list[AlertResponse]:

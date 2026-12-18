@@ -14,7 +14,7 @@ from src.mock.main import app as mock_app
 
 
 def snapshot(key, bad=False, zero=False):
-    return BusinessSnapshot(source_id=key, observed_at=datetime.now(timezone.utc), gmv=3000 if bad else 10000, ad_spend=0 if zero else 2500, visitors=0 if zero else 1000, orders=0 if zero else (15 if bad else 50))
+    return BusinessSnapshot(source_id=key, observed_at=datetime.now(timezone.utc), gmv=3000 if bad else 10000, ad_gmv=2500 if bad else 9000, ad_spend=0 if zero else 2500, visitors=0 if zero else 1000, orders=0 if zero else (15 if bad else 50))
 
 
 def db(tmp_path):
@@ -51,6 +51,8 @@ def test_collector_and_ai(tmp_path):
     def handler(request):
         if request.url.path == '/metrics':
             return httpx.Response(200, json=snapshot('a', True).model_dump(mode='json'))
+        if request.url.path == '/daily-metrics':
+            return httpx.Response(200, json=[])
         calls.append(request)
         assert request.headers['authorization'] == 'Bearer test-key'
         assert 'gmv' in request.content.decode()
@@ -81,8 +83,10 @@ def test_http_routes(tmp_path):
     with TestClient(mock_app) as client:
         assert client.put('/scenario/abnormal').status_code == 200
         result = client.get('/metrics').json()
-        assert result['gmv'] / result['ad_spend'] < 3
+        assert result['ad_gmv'] / result['ad_spend'] < 3
         assert client.put('/scenario/invalid').status_code == 400
+        daily = client.get('/daily-metrics').json()
+        assert len(daily) == 90 and len({r['day'] for r in daily}) == 30
         client.put('/scenario/auto')
     app.state.settings = Settings(database_url=f"sqlite:///{tmp_path / 'http.db'}", business_api_url='http://127.0.0.1:1', llm_api_key='')
     try:
@@ -93,3 +97,24 @@ def test_http_routes(tmp_path):
             assert client.put('/api/demo/scenario/invalid').status_code == 400
     finally:
         del app.state.settings
+
+
+def test_seed_and_daily_repository(tmp_path):
+    from datetime import date
+    import sqlite3
+    from src.mock.seed import SEED_DB, prepare_runtime
+    from src.monitoring.daily import DailyMetrics, DailyRepository
+    path = tmp_path / 'business-runtime.db'
+    prepare_runtime(path, date(2027, 1, 1))
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = [DailyMetrics.model_validate(dict(r)) for r in conn.execute('SELECT * FROM business_metrics')]
+    assert SEED_DB.is_file() and len(rows) == 90
+    assert max(row.day for row in rows) == date(2027, 1, 1)
+    settings, engine, factory = db(tmp_path)
+    with factory() as session:
+        repo = DailyRepository(session)
+        repo.save(rows)
+        repo.save(rows)
+        assert len(repo.history()) == 90
+    engine.dispose()

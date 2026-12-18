@@ -11,7 +11,7 @@ class MonitoringService:
 
     def ingest(self, data: BusinessSnapshot) -> tuple[MetricResponse, list[tuple[int, str, float]]]:
         metrics = MetricResponse(**data.model_dump(),
-            roas=round(data.gmv / data.ad_spend, 4) if data.ad_spend else None,
+            roas=round(data.ad_gmv / data.ad_spend, 4) if data.ad_spend and data.ad_gmv is not None else None,
             conversion_rate=round(data.orders / data.visitors, 6) if data.visitors else None)
         new_alerts = []
         if not self.repository.save_snapshot(metrics):

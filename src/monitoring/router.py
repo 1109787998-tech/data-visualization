@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Request, HTTPException
 from src.monitoring.repository import MonitoringRepository
 from src.monitoring.schemas import DashboardResponse
+from src.monitoring.daily import DailyRepository
 import httpx
 
 router = APIRouter(prefix="/api", tags=["经营监管"])
@@ -13,8 +14,9 @@ def get_dashboard(request: Request):
         repository = MonitoringRepository(session)
         history = repository.history()
         alerts = repository.alerts()
+        daily = DailyRepository(session).history()
     return DashboardResponse(latest=history[-1] if history else None, history=history,
-        alerts=alerts, source_status=collector.status, last_success=collector.last_success,
+        daily=daily, alerts=alerts, source_status=collector.status, last_success=collector.last_success,
         error=collector.error, roas_target=collector.settings.roas_target,
         conversion_target=collector.settings.conversion_target,
         ai_enabled=bool(collector.settings.llm_api_key.get_secret_value()))
